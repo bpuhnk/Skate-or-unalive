@@ -1,0 +1,1024 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Skate or Unalive - Half-Pipe</title>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html, body {
+            width: 100%; height: 100%;
+            overflow: hidden;
+            background: #1a1a2e;
+            touch-action: none;
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+        #game-container {
+            width: 100%; height: 100%;
+            position: absolute; top: 0; left: 0;
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container"></div>
+    <script src="https://cdn.jsdelivr.net/npm/[email protected]/dist/phaser.min.js"></script>
+    <script>
+    // ========================================================================
+    // HALF-PIPE GEOMETRY
+    // ========================================================================
+    class HalfPipe {
+        constructor(scene) {
+            this.scene = scene;
+            this.graphics = scene.add.graphics();
+            this.glowGraphics = scene.add.graphics();
+            this.recalc();
+        }
+
+        recalc() {
+            const w = this.scene.scale.width;
+            const h = this.scene.scale.height;
+
+            this.pipeLeft = w * 0.12;
+            this.pipeRight = w * 0.88;
+            this.pipeTop = h * 0.25;
+            this.pipeBottom = h * 0.72;
+            this.arcRadius = this.pipeBottom - this.pipeTop;
+
+            this.leftArcCenterX = this.pipeLeft + this.arcRadius;
+            this.rightArcCenterX = this.pipeRight - this.arcRadius;
+            this.arcCenterY = this.pipeTop;
+        }
+
+        // t: 0.0 = top-left, 0.25 = bottom-left, 0.5 = center, 0.75 = bottom-right, 1.0 = top-right
+        getPosition(t) {
+            const r = this.arcRadius;
+            let x, y, angle;
+
+            if (t <= 0.25) {
+                // Left arc: from top (t=0) to bottom (t=0.25)
+                const arcT = t / 0.25; // 0 to 1
+                const theta = Math.PI + arcT * (Math.PI / 2); // PI to 3PI/2
+                x = this.leftArcCenterX + r * Math.cos(theta);
+                y = this.arcCenterY - r * Math.sin(theta);
+                angle = (arcT * 90); // 0 to 90 degrees
+            } else if (t <= 0.75) {
+                // Flat bottom
+                const flatT = (t - 0.25) / 0.5; // 0 to 1
+                x = this.leftArcCenterX + flatT * (this.rightArcCenterX - this.leftArcCenterX);
+                y = this.pipeBottom;
+                angle = 0;
+            } else {
+                // Right arc: from bottom (t=0.75) to top (t=1.0)
+                const arcT = (t - 0.75) / 0.25; // 0 to 1
+                const theta = (3 * Math.PI / 2) + arcT * (Math.PI / 2); // 3PI/2 to 2PI
+                x = this.rightArcCenterX + r * Math.cos(theta);
+                y = this.arcCenterY - r * Math.sin(theta);
+                angle = -(arcT * 90); // 0 to -90 degrees
+            }
+
+            return { x, y, angle };
+        }
+
+        draw() {
+            this.recalc();
+            const r = this.arcRadius;
+
+            // Glow pass
+            this.glowGraphics.clear();
+            this.glowGraphics.lineStyle(16, 0x00ffcc, 0.12);
+            this.drawPipePath(this.glowGraphics, r);
+
+            // Main line
+            this.graphics.clear();
+            this.graphics.lineStyle(4, 0x00ffcc, 1);
+            this.drawPipePath(this.graphics, r);
+
+            // Surface fill
+            this.graphics.lineStyle(0);
+            this.graphics.fillStyle(0x00ffcc, 0.04);
+            this.drawPipeFill(r);
+        }
+
+        drawPipePath(gfx, r) {
+            // Left arc
+            gfx.beginPath();
+            gfx.arc(this.leftArcCenterX, this.pipeBottom, r, Math.PI, Math.PI * 1.5, false);
+            gfx.strokePath();
+
+            // Flat bottom
+            gfx.beginPath();
+            gfx.moveTo(this.leftArcCenterX, this.pipeBottom);
+            gfx.lineTo(this.rightArcCenterX, this.pipeBottom);
+            gfx.strokePath();
+
+            // Right arc
+            gfx.beginPath();
+            gfx.arc(this.rightArcCenterX, this.pipeBottom, r, Math.PI * 1.5, Math.PI * 2, false);
+            gfx.strokePath();
+
+            // Coping lines (top edges of the pipe)
+            gfx.beginPath();
+            gfx.moveTo(this.pipeLeft - 10, this.pipeTop);
+            gfx.lineTo(this.pipeLeft + 20, this.pipeTop);
+            gfx.strokePath();
+
+            gfx.beginPath();
+            gfx.moveTo(this.pipeRight - 20, this.pipeTop);
+            gfx.lineTo(this.pipeRight + 10, this.pipeTop);
+            gfx.strokePath();
+        }
+
+        drawPipeFill(r) {
+            this.graphics.beginPath();
+            this.graphics.arc(this.leftArcCenterX, this.pipeBottom, r, Math.PI, Math.PI * 1.5, false);
+            this.graphics.lineTo(this.rightArcCenterX, this.pipeTop);
+            this.graphics.arc(this.rightArcCenterX, this.pipeBottom, r, Math.PI * 1.5, Math.PI * 2, false);
+            this.graphics.lineTo(this.leftArcCenterX, this.pipeBottom);
+            this.graphics.closePath();
+            this.graphics.fillPath();
+        }
+
+        destroy() {
+            this.graphics.destroy();
+            this.glowGraphics.destroy();
+        }
+    }
+
+    // ========================================================================
+    // SKATER SPRITE GENERATOR
+    // ========================================================================
+    function generateSkaterTextures(scene) {
+        const size = 48;
+        const g = scene.add.graphics();
+
+        // Helper to draw a basic skater
+        function drawSkater(g, pose) {
+            g.clear();
+            const cx = size / 2;
+            const cy = size / 2;
+
+            // Board
+            g.fillStyle(0x8B4513, 1);
+            if (pose === 'handplant') {
+                g.fillRect(cx - 14, cy - 20, 28, 5);
+            } else {
+                g.fillRect(cx - 14, cy + 10, 28, 5);
+            }
+
+            // Wheels
+            g.fillStyle(0x00e5ff, 1);
+            if (pose === 'handplant') {
+                g.fillCircle(cx - 10, cy - 18, 3);
+                g.fillCircle(cx + 10, cy - 18, 3);
+            } else {
+                g.fillCircle(cx - 10, cy + 17, 3);
+                g.fillCircle(cx + 10, cy + 17, 3);
+            }
+
+            // Legs
+            g.fillStyle(0x3366cc, 1);
+            if (pose === 'crouch') {
+                g.fillRect(cx - 6, cy + 2, 5, 8);
+                g.fillRect(cx + 1, cy + 2, 5, 8);
+            } else if (pose === 'handplant') {
+                g.fillRect(cx - 6, cy - 14, 5, 8);
+                g.fillRect(cx + 1, cy - 14, 5, 8);
+            } else if (pose === 'grab') {
+                g.fillRect(cx - 6, cy + 0, 5, 10);
+                g.fillRect(cx + 1, cy + 0, 5, 10);
+            } else {
+                g.fillRect(cx - 6, cy - 2, 5, 12);
+                g.fillRect(cx + 1, cy - 2, 5, 12);
+            }
+
+            // Torso
+            g.fillStyle(0xe63946, 1);
+            if (pose === 'handplant') {
+                g.fillRect(cx - 7, cy - 6, 14, 10);
+            } else if (pose === 'crouch') {
+                g.fillRect(cx - 7, cy - 8, 14, 10);
+            } else {
+                g.fillRect(cx - 7, cy - 14, 14, 12);
+            }
+
+            // Head
+            g.fillStyle(0xffd166, 1);
+            if (pose === 'handplant') {
+                g.fillCircle(cx, cy + 10, 6);
+            } else if (pose === 'crouch') {
+                g.fillCircle(cx, cy - 14, 6);
+            } else {
+                g.fillCircle(cx, cy - 19, 6);
+            }
+
+            // Arms
+            g.lineStyle(3, 0xe63946, 1);
+            if (pose === 'grab') {
+                // One hand reaching down to board
+                g.beginPath();
+                g.moveTo(cx - 7, cy - 10);
+                g.lineTo(cx - 12, cy + 5);
+                g.strokePath();
+                g.beginPath();
+                g.moveTo(cx + 7, cy - 10);
+                g.lineTo(cx + 12, cy - 2);
+                g.strokePath();
+            } else if (pose === 'air') {
+                // Arms up
+                g.beginPath();
+                g.moveTo(cx - 7, cy - 12);
+                g.lineTo(cx - 14, cy - 22);
+                g.strokePath();
+                g.beginPath();
+                g.moveTo(cx + 7, cy - 12);
+                g.lineTo(cx + 14, cy - 22);
+                g.strokePath();
+            } else if (pose === 'handplant') {
+                // One arm down (planted)
+                g.beginPath();
+                g.moveTo(cx - 7, cy);
+                g.lineTo(cx - 5, cy + 18);
+                g.strokePath();
+                g.beginPath();
+                g.moveTo(cx + 7, cy);
+                g.lineTo(cx + 14, cy + 10);
+                g.strokePath();
+            } else {
+                // Normal arms
+                g.beginPath();
+                g.moveTo(cx - 7, cy - 10);
+                g.lineTo(cx - 14, cy - 4);
+                g.strokePath();
+                g.beginPath();
+                g.moveTo(cx + 7, cy - 10);
+                g.lineTo(cx + 14, cy - 4);
+                g.strokePath();
+            }
+            g.lineStyle(0);
+        }
+
+        const poses = ['ride', 'crouch', 'air', 'grab', 'handplant'];
+        poses.forEach(pose => {
+            drawSkater(g, pose);
+            g.generateTexture('skater-' + pose, size, size);
+        });
+
+        g.destroy();
+    }
+
+    // ========================================================================
+    // BOOT SCENE
+    // ========================================================================
+    class BootScene extends Phaser.Scene {
+        constructor() { super('BootScene'); }
+
+        create() {
+            generateSkaterTextures(this);
+
+            const w = this.scale.width;
+            const h = this.scale.height;
+
+            // Background
+            this.add.rectangle(w / 2, h / 2, w, h, 0x1a1a2e);
+
+            // Title
+            this.add.text(w / 2, h * 0.3, 'SKATE\nOR\nUNALIVE', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(20, Math.min(w * 0.08, 40)) + 'px',
+                color: '#00ffcc',
+                align: 'center',
+                lineSpacing: 12,
+                stroke: '#004d40',
+                strokeThickness: 4
+            }).setOrigin(0.5);
+
+            // Subtitle
+            this.add.text(w / 2, h * 0.55, 'HALF-PIPE', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(12, Math.min(w * 0.05, 24)) + 'px',
+                color: '#e63946',
+                align: 'center'
+            }).setOrigin(0.5);
+
+            // Tap to start
+            const tapText = this.add.text(w / 2, h * 0.75, 'TAP TO START', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(10, Math.min(w * 0.04, 18)) + 'px',
+                color: '#ffffff',
+                align: 'center'
+            }).setOrigin(0.5);
+
+            this.tweens.add({
+                targets: tapText,
+                alpha: 0.3,
+                duration: 800,
+                yoyo: true,
+                repeat: -1
+            });
+
+            this.input.once('pointerdown', () => {
+                this.scene.start('PlayScene');
+            });
+
+            // Keyboard
+            this.input.keyboard.once('keydown-SPACE', () => {
+                this.scene.start('PlayScene');
+            });
+        }
+    }
+
+    // ========================================================================
+    // PLAY SCENE
+    // ========================================================================
+    class PlayScene extends Phaser.Scene {
+        constructor() { super('PlayScene'); }
+
+        create() {
+            const w = this.scale.width;
+            const h = this.scale.height;
+
+            // State
+            this.gameState = 'IDLE';
+            this.currentSide = 'left'; // which wall we're heading toward
+            this.pathT = 0.5; // start at center
+            this.score = 0;
+            this.combo = 1.0;
+            this.timingMultiplier = 1.0;
+            this.timingLabel = '';
+
+            // Background
+            this.bgRect = this.add.rectangle(w / 2, h / 2, w, h, 0x1a1a2e);
+
+            // Draw grid
+            this.gridGraphics = this.add.graphics();
+            this.drawGrid();
+
+            // Half-pipe
+            this.pipe = new HalfPipe(this);
+            this.pipe.draw();
+
+            // Skater
+            this.skater = this.add.sprite(0, 0, 'skater-ride');
+            this.skater.setScale(1.5);
+            this.updateSkaterPosition();
+
+            // HUD
+            this.scoreText = this.add.text(w - 16, 16, '0', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(14, Math.min(w * 0.05, 28)) + 'px',
+                color: '#ffffff',
+                stroke: '#000000',
+                strokeThickness: 3
+            }).setOrigin(1, 0);
+
+            this.comboText = this.add.text(w - 16, 52, '', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(10, Math.min(w * 0.03, 16)) + 'px',
+                color: '#ffd166'
+            }).setOrigin(1, 0);
+
+            // Instruction text
+            this.instructionText = this.add.text(w / 2, h * 0.15, '', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(10, Math.min(w * 0.035, 16)) + 'px',
+                color: '#ffffff',
+                align: 'center',
+                alpha: 0.7
+            }).setOrigin(0.5);
+
+            // Feedback text (center screen)
+            this.feedbackText = this.add.text(w / 2, h * 0.45, '', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(16, Math.min(w * 0.07, 36)) + 'px',
+                color: '#ffd700',
+                align: 'center',
+                stroke: '#000000',
+                strokeThickness: 4
+            }).setOrigin(0.5).setAlpha(0);
+
+            // Trick name text
+            this.trickText = this.add.text(w / 2, h * 0.52, '', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(12, Math.min(w * 0.045, 22)) + 'px',
+                color: '#00ffcc',
+                align: 'center',
+                stroke: '#000000',
+                strokeThickness: 3
+            }).setOrigin(0.5).setAlpha(0);
+
+            // Timing indicator (pulsing circle at pipe entry)
+            this.timingIndicator = this.add.circle(0, 0, 20, 0x00ffcc, 0.3);
+            this.timingIndicator.setVisible(false);
+
+            // Input tracking
+            this.pointerDownTime = 0;
+            this.pointerDownPos = { x: 0, y: 0 };
+            this.isHolding = false;
+            this.swipeStartPos = null;
+            this.swipeStartTime = 0;
+
+            // Set up input
+            this.input.on('pointerdown', (pointer) => this.onPointerDown(pointer));
+            this.input.on('pointerup', (pointer) => this.onPointerUp(pointer));
+
+            // Keyboard
+            this.spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+            this.cursors = this.input.keyboard.createCursorKeys();
+            this.spaceWasDown = false;
+
+            // Resize handler
+            this.scale.on('resize', () => this.onResize());
+
+            // Start the game loop
+            this.time.delayedCall(500, () => this.startApproach());
+        }
+
+        onResize() {
+            const w = this.scale.width;
+            const h = this.scale.height;
+
+            this.bgRect.setPosition(w / 2, h / 2).setSize(w, h);
+            this.gridGraphics.clear();
+            this.drawGrid();
+            this.pipe.draw();
+            this.updateSkaterPosition();
+
+            this.scoreText.setPosition(w - 16, 16);
+            this.comboText.setPosition(w - 16, 52);
+            this.instructionText.setPosition(w / 2, h * 0.15);
+            this.feedbackText.setPosition(w / 2, h * 0.45);
+            this.trickText.setPosition(w / 2, h * 0.52);
+        }
+
+        drawGrid() {
+            const w = this.scale.width;
+            const h = this.scale.height;
+            const g = this.gridGraphics;
+            g.lineStyle(1, 0x00ffcc, 0.05);
+            const spacing = 40;
+            for (let x = 0; x < w; x += spacing) {
+                g.beginPath();
+                g.moveTo(x, 0);
+                g.lineTo(x, h);
+                g.strokePath();
+            }
+            for (let y = 0; y < h; y += spacing) {
+                g.beginPath();
+                g.moveTo(0, y);
+                g.lineTo(w, y);
+                g.strokePath();
+            }
+        }
+
+        updateSkaterPosition() {
+            const pos = this.pipe.getPosition(this.pathT);
+            this.skater.setPosition(pos.x, pos.y - 20); // offset so board sits on the pipe
+            this.skater.setAngle(pos.angle);
+        }
+
+        // === STATE MANAGEMENT ===
+
+        setState(newState) {
+            this.gameState = newState;
+        }
+
+        startApproach() {
+            this.setState('APPROACH');
+            this.skater.setTexture('skater-ride');
+            this.instructionText.setText('GET READY...');
+
+            // Determine target: ride toward the current side's wall
+            const targetT = this.currentSide === 'left' ? 0.35 : 0.65;
+            this.pathT = 0.5;
+            this.updateSkaterPosition();
+
+            this.tweens.add({
+                targets: this,
+                pathT: targetT,
+                duration: 600,
+                ease: 'Linear',
+                onUpdate: () => this.updateSkaterPosition(),
+                onComplete: () => this.startTimingTap()
+            });
+        }
+
+        startTimingTap() {
+            this.setState('TIMING_TAP');
+            this.instructionText.setText('TAP NOW!');
+
+            // Show timing indicator at the wall entry point
+            const entryT = this.currentSide === 'left' ? 0.25 : 0.75;
+            const entryPos = this.pipe.getPosition(entryT);
+            this.timingIndicator.setPosition(entryPos.x, entryPos.y);
+            this.timingIndicator.setVisible(true);
+
+            // Pulse the indicator
+            this.tweens.add({
+                targets: this.timingIndicator,
+                scaleX: 1.5,
+                scaleY: 1.5,
+                alpha: 0.6,
+                duration: 300,
+                yoyo: true,
+                repeat: -1
+            });
+
+            // Ideal tap time is when skater naturally reaches the wall base
+            this.idealTapTime = this.time.now + 800;
+
+            // Auto-continue the skater slowly toward the wall
+            const currentT = this.pathT;
+            const wallBaseT = this.currentSide === 'left' ? 0.25 : 0.75;
+            this.tweens.add({
+                targets: this,
+                pathT: wallBaseT,
+                duration: 800,
+                ease: 'Linear',
+                onUpdate: () => this.updateSkaterPosition()
+            });
+
+            // Miss timeout
+            this.tapTimeout = this.time.delayedCall(1400, () => {
+                if (this.gameState === 'TIMING_TAP') {
+                    this.onMiss();
+                }
+            });
+        }
+
+        startRidingUp() {
+            this.setState('RIDING_UP');
+            this.instructionText.setText('HOLD...');
+            this.timingIndicator.setVisible(false);
+            this.tweens.killTweensOf(this.timingIndicator);
+            this.skater.setTexture('skater-crouch');
+
+            const topT = this.currentSide === 'left' ? 0.0 : 1.0;
+
+            this.rideUpTween = this.tweens.add({
+                targets: this,
+                pathT: topT,
+                duration: 900,
+                ease: 'Sine.easeOut',
+                onUpdate: () => this.updateSkaterPosition(),
+                onComplete: () => {
+                    // If still holding at the top, auto-release
+                    if (this.gameState === 'RIDING_UP') {
+                        this.startRelease(1.0); // perfect release
+                    }
+                }
+            });
+        }
+
+        startRelease(releaseQuality) {
+            this.setState('RELEASE');
+            this.instructionText.setText('SWIPE!');
+            this.skater.setTexture('skater-air');
+            this.releaseQuality = releaseQuality;
+
+            // Air phase: skater goes above the pipe lip
+            const airHeight = 60 + 80 * releaseQuality;
+            const currentPos = this.pipe.getPosition(this.pathT);
+            const airY = currentPos.y - 20 - airHeight;
+
+            // Rise into the air
+            this.tweens.add({
+                targets: this.skater,
+                y: airY,
+                duration: 400,
+                ease: 'Sine.easeOut',
+                onComplete: () => {
+                    // Open trick input window
+                    this.startTrickInput();
+                }
+            });
+
+            // Reset swipe tracking
+            this.swipeStartPos = null;
+        }
+
+        startTrickInput() {
+            this.setState('TRICK_INPUT');
+            this.trickWindowStart = this.time.now;
+
+            // Timeout: if no swipe in 600ms, do basic air
+            this.trickTimeout = this.time.delayedCall(600, () => {
+                if (this.gameState === 'TRICK_INPUT') {
+                    this.executeTrick('air', 'BASIC AIR');
+                }
+            });
+        }
+
+        executeTrick(type, label) {
+            this.setState('SCORING');
+            this.instructionText.setText('');
+
+            if (this.trickTimeout) {
+                this.trickTimeout.remove();
+            }
+
+            // Trick points
+            const trickPoints = { air: 25, grab: 100, spinLeft: 150, spinRight: 150, handplant: 200 };
+            const basePoints = trickPoints[type] || 25;
+
+            // Calculate score
+            const releaseBonus = Math.round(10 + 40 * this.releaseQuality);
+            const points = Math.round(basePoints * this.timingMultiplier * this.combo) + releaseBonus;
+            this.score += points;
+
+            // Update combo
+            this.combo = Math.min(3.0, this.combo + 0.1);
+
+            // Update HUD
+            this.scoreText.setText(this.score.toString());
+            if (this.combo > 1.0) {
+                this.comboText.setText('x' + this.combo.toFixed(1) + ' COMBO');
+            }
+
+            // Play trick animation
+            this.playTrickAnimation(type, label, points);
+        }
+
+        playTrickAnimation(type, label, points) {
+            // Set pose
+            if (type === 'grab') {
+                this.skater.setTexture('skater-grab');
+            } else if (type === 'handplant') {
+                this.skater.setTexture('skater-handplant');
+            } else if (type === 'spinLeft' || type === 'spinRight') {
+                this.skater.setTexture('skater-air');
+                // Spin animation
+                const dir = type === 'spinLeft' ? -360 : 360;
+                this.tweens.add({
+                    targets: this.skater,
+                    angle: this.skater.angle + dir,
+                    duration: 500,
+                    ease: 'Linear'
+                });
+            } else {
+                this.skater.setTexture('skater-air');
+            }
+
+            // Show trick name
+            this.showTrickLabel(label);
+
+            // Show points popup
+            this.showPointsPopup(points);
+
+            // After trick animation, descend
+            this.time.delayedCall(500, () => this.startDescend());
+        }
+
+        startDescend() {
+            this.setState('RIDING_DOWN');
+            this.skater.setTexture('skater-ride');
+
+            // Drop back to pipe
+            const landPos = this.pipe.getPosition(this.pathT);
+
+            this.tweens.add({
+                targets: this.skater,
+                y: landPos.y - 20,
+                angle: landPos.angle,
+                duration: 400,
+                ease: 'Sine.easeIn',
+                onComplete: () => this.startTransition()
+            });
+        }
+
+        startTransition() {
+            this.setState('TRANSITION');
+            this.instructionText.setText('');
+
+            // Ride down to center
+            this.tweens.add({
+                targets: this,
+                pathT: 0.5,
+                duration: 800,
+                ease: 'Sine.easeIn',
+                onUpdate: () => this.updateSkaterPosition(),
+                onComplete: () => {
+                    // Switch sides
+                    this.currentSide = this.currentSide === 'left' ? 'right' : 'left';
+                    this.startApproach();
+                }
+            });
+        }
+
+        onMiss() {
+            this.setState('SCORING');
+            this.timingIndicator.setVisible(false);
+            this.tweens.killTweensOf(this.timingIndicator);
+            this.instructionText.setText('');
+
+            this.combo = 1.0;
+            this.comboText.setText('');
+
+            this.showFeedback('MISS!', '#e63946');
+
+            this.time.delayedCall(1000, () => {
+                this.currentSide = this.currentSide === 'left' ? 'right' : 'left';
+                this.pathT = 0.5;
+                this.updateSkaterPosition();
+                this.startApproach();
+            });
+        }
+
+        // === INPUT HANDLING ===
+
+        onPointerDown(pointer) {
+            this.pointerDownTime = this.time.now;
+            this.pointerDownPos = { x: pointer.x, y: pointer.y };
+            this.isHolding = true;
+
+            if (this.gameState === 'TIMING_TAP') {
+                this.handleTap();
+            } else if (this.gameState === 'TRICK_INPUT') {
+                this.swipeStartPos = { x: pointer.x, y: pointer.y };
+                this.swipeStartTime = this.time.now;
+            }
+        }
+
+        onPointerUp(pointer) {
+            this.isHolding = false;
+
+            if (this.gameState === 'RIDING_UP') {
+                this.handleRelease();
+            } else if (this.gameState === 'TRICK_INPUT' && this.swipeStartPos) {
+                this.handleSwipe(pointer);
+            }
+        }
+
+        handleTap() {
+            if (this.tapTimeout) {
+                this.tapTimeout.remove();
+            }
+
+            const timeDiff = Math.abs(this.time.now - this.idealTapTime);
+
+            if (timeDiff < 80) {
+                this.timingMultiplier = 1.5;
+                this.timingLabel = 'PERFECT';
+                this.showFeedback('PERFECT!', '#ffd700');
+            } else if (timeDiff < 200) {
+                this.timingMultiplier = 1.2;
+                this.timingLabel = 'GREAT';
+                this.showFeedback('GREAT!', '#00cc66');
+            } else if (timeDiff < 400) {
+                this.timingMultiplier = 1.0;
+                this.timingLabel = 'GOOD';
+                this.showFeedback('GOOD', '#ffffff');
+            } else {
+                this.timingMultiplier = 0.7;
+                this.timingLabel = 'OK';
+                this.showFeedback('OK', '#aaaaaa');
+            }
+
+            // Stop approach tween and start riding up
+            this.tweens.killTweensOf(this);
+            this.startRidingUp();
+        }
+
+        handleRelease() {
+            if (this.rideUpTween) {
+                this.rideUpTween.stop();
+            }
+
+            // Calculate release quality based on how close to the top
+            const topT = this.currentSide === 'left' ? 0.0 : 1.0;
+            const distFromTop = Math.abs(this.pathT - topT);
+            const releaseQuality = Math.max(0.2, 1.0 - distFromTop * 4);
+
+            this.startRelease(releaseQuality);
+        }
+
+        handleSwipe(pointer) {
+            const dx = pointer.x - this.swipeStartPos.x;
+            const dy = pointer.y - this.swipeStartPos.y;
+            const absDx = Math.abs(dx);
+            const absDy = Math.abs(dy);
+            const dist = Math.sqrt(dx * dx + dy * dy);
+
+            if (this.trickTimeout) {
+                this.trickTimeout.remove();
+            }
+
+            if (dist < 30) {
+                // Too short, treat as tap = basic air
+                this.executeTrick('air', 'BASIC AIR');
+                return;
+            }
+
+            if (absDy > absDx) {
+                if (dy < 0) {
+                    this.executeTrick('grab', 'AIR GRAB!');
+                } else {
+                    this.executeTrick('handplant', 'HANDPLANT!');
+                }
+            } else {
+                if (dx < 0) {
+                    this.executeTrick('spinLeft', '360 SPIN!');
+                } else {
+                    this.executeTrick('spinRight', '360 SPIN!');
+                }
+            }
+
+            this.swipeStartPos = null;
+        }
+
+        // === KEYBOARD INPUT ===
+
+        update(time, delta) {
+            // Keyboard: spacebar acts as tap/hold/release
+            if (this.spaceKey.isDown && !this.spaceWasDown) {
+                this.spaceWasDown = true;
+                if (this.gameState === 'TIMING_TAP') {
+                    this.pointerDownTime = this.time.now;
+                    this.isHolding = true;
+                    this.handleTap();
+                }
+            }
+            if (!this.spaceKey.isDown && this.spaceWasDown) {
+                this.spaceWasDown = false;
+                this.isHolding = false;
+                if (this.gameState === 'RIDING_UP') {
+                    this.handleRelease();
+                }
+            }
+
+            // Arrow keys for tricks
+            if (this.gameState === 'TRICK_INPUT') {
+                if (Phaser.Input.Keyboard.JustDown(this.cursors.up)) {
+                    if (this.trickTimeout) this.trickTimeout.remove();
+                    this.executeTrick('grab', 'AIR GRAB!');
+                } else if (Phaser.Input.Keyboard.JustDown(this.cursors.down)) {
+                    if (this.trickTimeout) this.trickTimeout.remove();
+                    this.executeTrick('handplant', 'HANDPLANT!');
+                } else if (Phaser.Input.Keyboard.JustDown(this.cursors.left)) {
+                    if (this.trickTimeout) this.trickTimeout.remove();
+                    this.executeTrick('spinLeft', '360 SPIN!');
+                } else if (Phaser.Input.Keyboard.JustDown(this.cursors.right)) {
+                    if (this.trickTimeout) this.trickTimeout.remove();
+                    this.executeTrick('spinRight', '360 SPIN!');
+                }
+            }
+        }
+
+        // === VISUAL FEEDBACK ===
+
+        showFeedback(text, color) {
+            this.feedbackText.setText(text);
+            this.feedbackText.setColor(color);
+            this.feedbackText.setAlpha(1);
+            this.feedbackText.setScale(0.5);
+
+            this.tweens.killTweensOf(this.feedbackText);
+            this.tweens.add({
+                targets: this.feedbackText,
+                scaleX: 1.2,
+                scaleY: 1.2,
+                duration: 200,
+                ease: 'Back.easeOut',
+                onComplete: () => {
+                    this.tweens.add({
+                        targets: this.feedbackText,
+                        alpha: 0,
+                        scaleX: 1.5,
+                        scaleY: 1.5,
+                        duration: 600,
+                        ease: 'Power2'
+                    });
+                }
+            });
+        }
+
+        showTrickLabel(label) {
+            this.trickText.setText(label);
+            this.trickText.setAlpha(1);
+            this.trickText.setScale(0.5);
+
+            this.tweens.killTweensOf(this.trickText);
+            this.tweens.add({
+                targets: this.trickText,
+                scaleX: 1,
+                scaleY: 1,
+                duration: 200,
+                ease: 'Back.easeOut',
+                onComplete: () => {
+                    this.tweens.add({
+                        targets: this.trickText,
+                        alpha: 0,
+                        y: this.trickText.y - 30,
+                        duration: 800,
+                        ease: 'Power2'
+                    });
+                }
+            });
+        }
+
+        showPointsPopup(points) {
+            const w = this.scale.width;
+            const h = this.scale.height;
+            const popup = this.add.text(
+                this.skater.x,
+                this.skater.y - 40,
+                '+' + points,
+                {
+                    fontFamily: '"Press Start 2P", monospace',
+                    fontSize: '16px',
+                    color: '#ffd166',
+                    stroke: '#000000',
+                    strokeThickness: 3
+                }
+            ).setOrigin(0.5);
+
+            this.tweens.add({
+                targets: popup,
+                y: popup.y - 60,
+                alpha: 0,
+                duration: 1000,
+                ease: 'Power2',
+                onComplete: () => popup.destroy()
+            });
+        }
+    }
+
+    // ========================================================================
+    // GAME OVER SCENE (placeholder for future use)
+    // ========================================================================
+    class GameOverScene extends Phaser.Scene {
+        constructor() { super('GameOverScene'); }
+
+        create() {
+            const w = this.scale.width;
+            const h = this.scale.height;
+
+            this.add.rectangle(w / 2, h / 2, w, h, 0x1a1a2e);
+
+            this.add.text(w / 2, h * 0.3, 'GAME OVER', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(20, Math.min(w * 0.08, 40)) + 'px',
+                color: '#e63946',
+                align: 'center',
+                stroke: '#000000',
+                strokeThickness: 4
+            }).setOrigin(0.5);
+
+            const finalScore = this.scene.settings.data?.score || 0;
+            this.add.text(w / 2, h * 0.5, 'SCORE: ' + finalScore, {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(14, Math.min(w * 0.05, 24)) + 'px',
+                color: '#ffffff',
+                align: 'center'
+            }).setOrigin(0.5);
+
+            const replayText = this.add.text(w / 2, h * 0.7, 'TAP TO RETRY', {
+                fontFamily: '"Press Start 2P", monospace',
+                fontSize: Math.max(10, Math.min(w * 0.04, 18)) + 'px',
+                color: '#00ffcc',
+                align: 'center'
+            }).setOrigin(0.5);
+
+            this.tweens.add({
+                targets: replayText,
+                alpha: 0.3,
+                duration: 800,
+                yoyo: true,
+                repeat: -1
+            });
+
+            this.input.once('pointerdown', () => {
+                this.scene.start('PlayScene');
+            });
+        }
+    }
+
+    // ========================================================================
+    // GAME CONFIG
+    // ========================================================================
+    const config = {
+        type: Phaser.AUTO,
+        scale: {
+            mode: Phaser.Scale.RESIZE,
+            parent: 'game-container',
+            width: '100%',
+            height: '100%',
+            autoCenter: Phaser.Scale.CENTER_BOTH
+        },
+        backgroundColor: '#1a1a2e',
+        scene: [BootScene, PlayScene, GameOverScene],
+        physics: {
+            default: 'arcade',
+            arcade: { gravity: { y: 0 }, debug: false }
+        },
+        input: {
+            activePointers: 2
+        }
+    };
+
+    const game = new Phaser.Game(config);
+    </script>
+</body>
+</html>
